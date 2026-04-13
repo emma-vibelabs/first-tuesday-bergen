@@ -1,0 +1,81 @@
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+
+:root {
+  --gold: #d9b937;
+  --gold-dim: #d9b93780;
+  --black: #000000;
+  --white: #ffffff;
+  --gray: #888888;
+}
+
+@theme inline {
+  --color-gold: var(--gold);
+  --color-gold-dim: var(--gold-dim);
+  --font-heading: 'Space Grotesk', system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  background: var(--black);
+  color: var(--white);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  margin: 0;
+  padding: 0;
+  min-height: 100dvh;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Streaming cursor blink */
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.cursor-blink::after {
+  content: '|';
+  animation: blink 0.8s ease-in-out infinite;
+  color: var(--gold);
+  margin-left: 2px;
+}
+
+/* Pulse animation for loading */
+@keyframes pulse-gold {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}
+
+.pulse-gold {
+  animation: pulse-gold 1.5s ease-in-out infinite;
+}
+
+/* Fade in for results */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.fade-in {
+  animation: fadeIn 0.5s ease-out forwards;
+}
+
+/* Smooth scrolling */
+html {
+  scroll-behavior: smooth;
+}
+
+/* Input focus ring */
+input:focus {
+  outline: none;
+}
+
+/* Disable iOS zoom on input */
+@media screen and (max-width: 768px) {
+  input[type="text"] {
+    font-size: 16px !important;
+  }
+}
