@@ -1,7 +1,5 @@
-import Anthropic from "@anthropic-ai/sdk";
-
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 45;
 
 const SYSTEM_PROMPT = `Du er en erfaren markedsstrateg som genererer markedsføringsinnhold for bedrifter.
 
@@ -30,6 +28,32 @@ REGLER:
 - Ikke bruk markdown bold (**) inni LinkedIn-innlegget, bare i tagline
 - Hold deg STRENGT til formatet over`;
 
+async function callAnthropic(
+  headers: Record<string, string>,
+  body: string,
+  retries = 3
+): Promise<Response> {
+  for (let attempt = 0; attempt < retries; attempt++) {
+    const res = await fetch("https://api.anthropic.com/v1/messages?beta=true", {
+      method: "POST",
+      headers,
+      body,
+    });
+
+    if (res.status === 429 && attempt < retries - 1) {
+      // Wait with exponential backoff: 2s, 4s, 8s
+      const delay = Math.pow(2, attempt + 1) * 1000;
+      await new Promise((r) => setTimeout(r, delay));
+      continue;
+    }
+
+    return res;
+  }
+
+  // Should never reach here, but satisfy TypeScript
+  throw new Error("Exhausted retries");
+}
+
 export async function POST(req: Request) {
   const encoder = new TextEncoder();
 
@@ -44,18 +68,31 @@ export async function POST(req: Request) {
       );
     }
 
+    const token = process.env.ANTHROPIC_AUTH_TOKEN;
     const apiKey = process.env.ANTHROPIC_API_KEY;
-    if (!apiKey) {
-      console.error("ANTHROPIC_API_KEY is not set");
+
+    if (!token && !apiKey) {
+      console.error("No Anthropic credentials configured");
       return Response.json(
         { error: "API-nøkkel mangler. Kontakt administrator." },
         { status: 500 }
       );
     }
 
-    const client = new Anthropic({ apiKey });
+    // Build headers: prefer OAuth Bearer if available, fall back to API key
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "anthropic-version": "2023-06-01",
+    };
 
-    const response = await client.messages.create({
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+      headers["anthropic-beta"] = "oauth-2025-04-20";
+    } else if (apiKey) {
+      headers["x-api-key"] = apiKey;
+    }
+
+    const requestBody = JSON.stringify({
       model: "claude-sonnet-4-20250514",
       max_tokens: 1024,
       stream: true,
@@ -68,17 +105,66 @@ export async function POST(req: Request) {
       ],
     });
 
+    const anthropicRes = await callAnthropic(headers, requestBody);
+
+    if (!anthropicRes.ok) {
+      const errorText = await anthropicRes.text();
+      console.error("Anthropic API error:", anthropicRes.status, errorText);
+
+      if (anthropicRes.status === 429) {
+        return Response.json(
+          { error: "For mange forespørsler akkurat nå. Vent litt og prøv igjen." },
+          { status: 429 }
+        );
+      }
+
+      return Response.json(
+        { error: "Kunne ikke generere innhold. Prøv igjen." },
+        { status: 502 }
+      );
+    }
+
+    // Stream the SSE response, extracting text deltas
     const readableStream = new ReadableStream({
       async start(controller) {
         try {
-          for await (const event of response) {
-            if (
-              event.type === "content_block_delta" &&
-              event.delta.type === "text_delta"
-            ) {
-              controller.enqueue(encoder.encode(event.delta.text));
+          const reader = anthropicRes.body?.getReader();
+          if (!reader) {
+            controller.close();
+            return;
+          }
+
+          const decoder = new TextDecoder();
+          let buffer = "";
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop() || "";
+
+            for (const line of lines) {
+              if (!line.startsWith("data: ")) continue;
+              const data = line.slice(6);
+              if (data === "[DONE]") continue;
+
+              try {
+                const event = JSON.parse(data);
+                if (
+                  event.type === "content_block_delta" &&
+                  event.delta?.type === "text_delta" &&
+                  event.delta?.text
+                ) {
+                  controller.enqueue(encoder.encode(event.delta.text));
+                }
+              } catch {
+                // Skip unparseable lines
+              }
             }
           }
+
           controller.close();
         } catch (err) {
           console.error("Stream error:", err);
@@ -99,10 +185,9 @@ export async function POST(req: Request) {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    const name = err instanceof Error ? err.name : "Unknown";
-    console.error("API error:", name, message, err);
+    console.error("API error:", message);
     return Response.json(
-      { error: `Feil: ${name} - ${message}` },
+      { error: "Intern serverfeil. Prøv igjen." },
       { status: 500 }
     );
   }
